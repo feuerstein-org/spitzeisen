@@ -11,8 +11,8 @@ from spitzeisen import (
     SpitzeisenConfig,
     SpitzeisenOperationSpec,
 )
-from spitzeisen.pagination import CursorPagination, JsonObject, JsonValue, PaginationStrategy
 from spitzeisen.params import SerializedQueryParam
+from spitzeisen.strategies.pagination import CursorPagination, JsonObject, JsonValue, PaginationStrategy
 
 RECORDS = SpitzeisenOperationSpec("/v1/records", pagination=CursorPagination())
 

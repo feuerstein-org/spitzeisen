@@ -158,6 +158,10 @@ class PageNumber:
 
     def next_params(self, page: JsonValue, records: list[JsonObject], params: QueryParams) -> QueryParams | None:
         """Advance the counter by `step` for as long as records keep arriving."""
+        # TODO: Stopping only on an empty page costs one extra request per paged call, which adds up
+        # for offset APIs. A page shorter than the requested size is also the last one, but a fixed
+        # page size can drift from the request's limit and silently drop records. Read the size from
+        # the request's limit param instead, for example with a `page_size_param` argument.
         if not records:
             return None
         current = next((item.value for item in reversed(params) if item.name == self.page_param), None)

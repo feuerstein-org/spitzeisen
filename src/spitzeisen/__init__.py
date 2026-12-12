@@ -17,7 +17,6 @@ from spitzeisen._async.config import SpitzeisenConfig, ValidationMode
 from spitzeisen._async.core import SpitzeisenApi
 from spitzeisen._sync.config import SpitzeisenConfig as SyncSpitzeisenConfig
 from spitzeisen._sync.core import SpitzeisenApi as SyncSpitzeisenApi
-from spitzeisen.auth import AuthStrategy, BearerHeader, HeaderKey, NoAuth, QueryParamAuth
 from spitzeisen.concurrency import gather_bounded, map_bounded
 from spitzeisen.exceptions import (
     AuthenticationError,
@@ -30,24 +29,8 @@ from spitzeisen.exceptions import (
     TransportError,
     http_error_from_status,
 )
-from spitzeisen.limits import AsyncLimiter as Limiter
-from spitzeisen.limits import (
-    NoLimit,
-    SyncLimiter,
-    single_bucket,
-    sync_single_bucket,
-)
 from spitzeisen.models import SpitzeisenModel, UnknownValue
 from spitzeisen.operations import SpitzeisenOperationSpec
-from spitzeisen.pagination import (
-    CursorPagination,
-    JsonObject,
-    JsonValue,
-    NoPagination,
-    PageNumber,
-    PaginationStrategy,
-    extract_records,
-)
 from spitzeisen.params import (
     ParamScalar,
     ParamValue,
@@ -59,12 +42,32 @@ from spitzeisen.params import (
     serialize_query_map,
     serialize_query_param,
 )
+from spitzeisen.strategies.auth import AuthStrategy, BearerHeader, HeaderKey, NoAuth, QueryParamAuth
+from spitzeisen.strategies.limits import AsyncLimiter as Limiter
+from spitzeisen.strategies.limits import (
+    NoLimit,
+    SyncLimiter,
+    single_bucket,
+    sync_single_bucket,
+)
+from spitzeisen.strategies.pagination import (
+    CursorPagination,
+    JsonObject,
+    JsonValue,
+    NoPagination,
+    PageNumber,
+    PaginationStrategy,
+    extract_records,
+)
+from spitzeisen.strategies.retry import DefaultRetryStrategy, GiveUp, Retry, RetryStrategy, parse_retry_after
 
 __all__ = (
     "AuthStrategy",
     "AuthenticationError",
     "BearerHeader",
     "CursorPagination",
+    "DefaultRetryStrategy",
+    "GiveUp",
     "HTTPError",
     "HeaderKey",
     "JsonObject",
@@ -82,6 +85,8 @@ __all__ = (
     "QueryParamAuth",
     "QueryParams",
     "ResponseShapeError",
+    "Retry",
+    "RetryStrategy",
     "SerializedQueryParam",
     "ServerError",
     "SpitzeisenApi",
@@ -100,6 +105,7 @@ __all__ = (
     "gather_bounded",
     "http_error_from_status",
     "map_bounded",
+    "parse_retry_after",
     "resolve_page_size",
     "serialize_path_param",
     "serialize_query_map",

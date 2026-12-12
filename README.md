@@ -71,27 +71,29 @@ Authentication, retries, timeouts, and rate limits are configured through `Spitz
 For example:
 
 ```python
-from spitzeisen import BearerHeader, SpitzeisenConfig, single_bucket
+from spitzeisen import BearerHeader, DefaultRetryStrategy, SpitzeisenConfig, single_bucket
 
 config = SpitzeisenConfig(
     base_url="https://api.example.com",
     auth=BearerHeader("YOUR_API_KEY"),
     limiter=single_bucket("example-account", 60, 60),  # 60 tokens, refilled over 60 seconds
-    max_retries=3,
+    retry=DefaultRetryStrategy(max_retries=3),
     request_timeout=30,
     on_validation_error="raise",
 )
 ```
 
+An unknown setting raises a Pydantic validation error.
+
 Rate limiting uses [steindamm](https://github.com/feuerstein-org/steindamm).
-The bucket above starts full and refills gradually. Each request costs one token by default, including retries and page requests. Pass a Redis connection to `single_bucket` to share the limit across processes.
+The bucket above starts full and refills gradually. Each request costs one token by default, including retries and page requests. Pass a Redis connection to `single_bucket` to share the limit across processes. This needs the `redis` package, which `pip install "spitzeisen[redis]"` installs.
 Without a limiter, requests are unlimited. Sync clients use `sync_single_bucket`.
+
+> Note: Normally rate limiting should be enforced by the API itself and you should use a `RetryStrategy` to handle `429` errors, however sometimes you might want to restrict the client itself which is why the functionality exists (e.g. some APIs ask the clients to be nice or they might have a daily quota which you don't want to use up all at once.)
 
 For authentication, you can also use `HeaderKey` or `QueryParamAuth`. The default is `NoAuth`.
 
 Those are by far not the only ways to authenticate which are supported. You can easily implement your own authentication strategy, same applies to for example pagination, to do that simply pass your custom strategy in the `SpitzeisenOperationSpec`, see [here](examples/inventory_sdk.py) for an example pagination strategy.
-
-Retryable requests use exponential backoff for HTTP 429, server errors, timeouts, and connection errors. POST and PATCH requests are not retried unless you opt in with `retryable=True` on the operation.
 
 Arguments passed to `validate_input` are checked with Pydantic strict mode before the request is sent, so a bad value fails without using a rate limit token. Set `validate_inputs=False` to turn this off, for example to send an enum value your SDK doesn't know yet.
 
@@ -100,6 +102,30 @@ Response models can type an enum field as `Literal[...] | UnknownValue`. A value
 See [Validation](docs/validation.md) for every mode and how the settings combine.
 
 Endpoint groups created with `self.api(GroupClass)` share the parent's config, HTTP connection, and rate limiter. Use context managers to close connections when you're done. A supplied HTTP client stays open unless you set `owns_http_client=True`.
+
+## Retries
+
+Retryable requests use exponential backoff for HTTP 429, server errors, timeouts, and connection errors. POST and PATCH requests are not retried unless you opt in with `retryable=True` on the operation.
+
+The `retry` setting takes a retry strategy. The default, `DefaultRetryStrategy`, retries up to 3 times and waits `max(backoff_floor, 2**attempt)` seconds, so 1, 2, and 4 seconds with the default floor of 1 second. If the response has a `Retry-After` header, the client waits as long as the header asks instead. The header can give seconds or an HTTP date. If the server asks for more than `max_server_delay` seconds (60 by default), the request raises `MaxRetriesExceededError` right away, without waiting. Its `retry_after` attribute holds the requested delay.
+
+Some APIs send the delay in another header. To read it, pass a function as `server_delay`. For example, an API may send no `Retry-After` and instead send `x-ratelimit-reset` once per rate limit, as seconds until that limit resets. The longest of those is the wait that matters:
+
+```python
+from httpx2 import Response
+
+from spitzeisen import DefaultRetryStrategy
+
+
+def ratelimit_reset(response: Response) -> float | None:
+    values = response.headers.get_list("x-ratelimit-reset", split_commas=True)
+    return max(float(value) for value in values) if values else None
+
+
+retry = DefaultRetryStrategy(server_delay=ratelimit_reset)
+```
+
+To change which failures are retried, subclass `DefaultRetryStrategy` and override `is_retryable`. For full control, implement the `RetryStrategy` protocol. Its one method, `next_attempt`, returns `Retry(delay)` or `GiveUp()` and never sleeps, so one strategy works for async and sync clients.
 
 ## Testing
 

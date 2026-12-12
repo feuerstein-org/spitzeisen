@@ -16,15 +16,15 @@ import functools
 import time
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, Self, cast, overload
 
 import structlog
-from httpx2 import URL, Client, NetworkError, Response, TimeoutException
+from httpx2 import URL, Client, Response
 from httpx2 import QueryParams as HttpxQueryParams
+from httpx2 import TransportError as HttpxTransportError
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from spitzeisen.exceptions import (
-    HTTP_SERVER_ERROR_MIN,
     HTTP_TOO_MANY_REQUESTS,
     HTTPError,
     MaxRetriesExceededError,
@@ -35,15 +35,14 @@ from spitzeisen.exceptions import (
 )
 from spitzeisen.models import UnknownEnumCounts, ValidationContext
 from spitzeisen.params import QueryParams, SerializedQueryParam
+from spitzeisen.strategies.retry import GiveUp, Retry
 
 if TYPE_CHECKING:
     from spitzeisen._sync.config import SpitzeisenConfig, ValidationMode
     from spitzeisen.operations import SpitzeisenOperationSpec
-    from spitzeisen.pagination import JsonObject, JsonValue
+    from spitzeisen.strategies.pagination import JsonObject, JsonValue
 
 logger = structlog.get_logger(__name__)
-
-TRANSPORT_RETRYABLE = (TimeoutException, NetworkError)
 
 
 @functools.cache
@@ -62,11 +61,6 @@ def _log_unknown_enums(model: type[BaseModel], counts: UnknownEnumCounts) -> Non
     """Log one warning per new enum value, with how many kept records carry it."""
     for (field, value), count in counts.items():
         logger.warning("unknown_enum_value", model=model.__name__, field=field, value=value, count=count)
-
-
-def _is_retryable(status: int) -> bool:
-    """Whether an HTTP status is worth another attempt: rate limiting or a transient fault."""
-    return status == HTTP_TOO_MANY_REQUESTS or status >= HTTP_SERVER_ERROR_MIN
 
 
 class SpitzeisenApi:
@@ -235,25 +229,26 @@ class SpitzeisenApi:
 
         HTTP errors are raised before returning and retain their response body and headers.
 
-        POST and PATCH are not retried by default. The client config owns the usual request
-        timeout and connection lifecycle.
+        POST and PATCH are not retried by default. For other requests the config's `retry` strategy
+        decides which failures are retried, how long to wait, and when to give up. The client config
+        owns the usual request timeout and connection lifecycle.
 
         Returns:
             The httpx2 response after HTTP error handling, with its body buffered in memory.
 
         Raises:
-            MaxRetriesExceededError: If 429 responses persist past `max_retries`.
-            ServerError: If 5xx responses persist past `max_retries`.
-            TransportError: If timeouts or connection errors persist past `max_retries`.
+            MaxRetriesExceededError: If the retry strategy gives up on a 429 response, or on a server delay
+                longer than it allows.
+            ServerError: If the retry strategy gives up on a 5xx response.
+            TransportError: If a request fails at the transport level and is not retried again.
             HTTPError: For any other error status (AuthenticationError on 401/403,
-                NotFoundError on 404), raised immediately without retrying.
+                NotFoundError on 404), raised immediately when the retry strategy does not retry it.
 
         """
         if content is not None and not isinstance(cast("object", content), bytes):
             msg = "Request content must be replayable bytes"
             raise TypeError(msg)
         url = operation_spec.url(self.config.base_url, **(path_params or {}))
-        attempts = self.config.max_retries if operation_spec.can_retry else 0
         request_params = list(params or [])
         request_headers = dict(headers or {})
         auth_params: dict[str, str] = {}
@@ -262,7 +257,8 @@ class SpitzeisenApi:
         request_params.extend(SerializedQueryParam(name, value) for name, value in auth_params.items())
         httpx_params = URL(url).params.merge(HttpxQueryParams([(item.name, item.value) for item in request_params]))
 
-        for attempt in range(attempts + 1):
+        attempt = 0
+        while True:
             try:
                 with self.config.limiter(operation_spec.cost):
                     client = self._http_client
@@ -276,43 +272,28 @@ class SpitzeisenApi:
                     )
                     response = client.send(request)
             # This only triggers for non HTTP errors essentially, 5xx are handled below
-            except TRANSPORT_RETRYABLE as exc:
-                if attempt >= attempts:
-                    raise TransportError(exc) from exc
-                logger.warning(
-                    "request_retrying",
-                    url=url,
-                    reason="transport",
-                    error=str(exc),
-                    attempt=attempt + 1,
-                    backoff=self.config.backoff(attempt),
-                )
-                time.sleep(self.config.backoff(attempt))
-                continue
+            except HttpxTransportError as exc:
+                failure: Response | Exception = exc
+                log_fields: dict[str, object] = {"reason": "transport", "error": str(exc)}
+            else:
+                if response.status_code < 400:  # noqa: PLR2004
+                    return response
+                failure = response
+                log_fields = {"reason": "status", "status": response.status_code}
 
-            status = response.status_code
-            if not _is_retryable(status):
-                if status >= 400:  # noqa: PLR2004
-                    raise _error_of(response)
-                return response
-
-            if attempt >= attempts:
-                error = _error_of(response)
-                if status == HTTP_TOO_MANY_REQUESTS and operation_spec.can_retry:
-                    raise MaxRetriesExceededError(attempts, status) from error
-                raise error
+            decision = self.config.retry.next_attempt(attempt, failure) if operation_spec.can_retry else None
+            if not isinstance(decision, Retry):
+                _raise_failure(attempt, failure, decision)
             logger.warning(
                 "request_retrying",
                 url=url,
-                reason="status",
-                status=status,
                 attempt=attempt + 1,
-                backoff=self.config.backoff(attempt),
+                delay=decision.delay,
+                delay_source=decision.source,
+                **log_fields,
             )
-            time.sleep(self.config.backoff(attempt))
-
-        msg = "Unexpected end of retry loop"
-        raise RuntimeError(msg)
+            time.sleep(decision.delay)
+            attempt += 1
 
     def iter_records(
         self,
@@ -519,6 +500,16 @@ class SpitzeisenApi:
             validated = [item for item in parsed if item is not None]
         _log_unknown_enums(model, counts)
         return validated
+
+
+def _raise_failure(attempt: int, failure: Response | Exception, decision: GiveUp | None) -> NoReturn:
+    """Raise the error for a failure that is not retried again."""
+    if isinstance(failure, Exception):
+        raise TransportError(failure) from failure
+    error = _error_of(failure)
+    if decision is not None and (decision.retry_after is not None or failure.status_code == HTTP_TOO_MANY_REQUESTS):
+        raise MaxRetriesExceededError(attempt, failure.status_code, decision.retry_after) from error
+    raise error
 
 
 def _error_of(response: Response) -> HTTPError:

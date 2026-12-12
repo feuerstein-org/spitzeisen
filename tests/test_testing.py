@@ -47,7 +47,6 @@ async def test_async_factory_preserves_config_and_rejects_reuse(httpx2_mock: HTT
         tenant="acme",
         auth=BearerHeader("secret"),
         limiter=limiter,
-        max_retries=4,
         validate_inputs=False,
         on_validation_error="raise",
     )
@@ -59,7 +58,6 @@ async def test_async_factory_preserves_config_and_rejects_reuse(httpx2_mock: HTT
         assert client.tenant == "acme"
         assert client.config is config
         assert config.limiter is limiter
-        assert config.max_retries == 4
         assert not config.validate_inputs
         assert config.on_validation_error == "raise"
         assert not config.owns_http_client
@@ -105,7 +103,6 @@ def test_sync_factory_preserves_config_and_rejects_reuse(httpx2_mock: HTTPXMock)
         tenant="acme",
         auth=BearerHeader("secret"),
         limiter=limiter,
-        max_retries=4,
         validate_inputs=False,
         on_validation_error="raise",
     )
@@ -117,7 +114,6 @@ def test_sync_factory_preserves_config_and_rejects_reuse(httpx2_mock: HTTPXMock)
         assert client.tenant == "acme"
         assert client.config is config
         assert config.limiter is limiter
-        assert config.max_retries == 4
         assert not config.validate_inputs
         assert config.on_validation_error == "raise"
         assert not config.owns_http_client
@@ -437,7 +433,7 @@ def test_plugin_mocks_sdk_entry_and_teardown(pytester: pytest.Pytester, surface:
             httpx2_mock.add_response(url="https://example.test/ready", json={{"ready": True}})
             httpx2_mock.add_response(url="https://example.test/closing", json={{"closed": True}})
             client = {wait}{fixture}.create(
-                EagerApi, config={prefix}SpitzeisenConfig(base_url="https://example.test", max_retries=0)
+                EagerApi, config={prefix}SpitzeisenConfig(base_url="https://example.test")
             )
             assert not client.config.http_client.is_closed
         """

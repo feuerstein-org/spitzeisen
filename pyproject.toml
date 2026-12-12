@@ -22,6 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+redis = ["steindamm[redis]"]
 testing = ["httpx2-pytest>=2.0.0", "pytest-asyncio>=1.0.0"]
 
 [project.urls]
@@ -113,9 +114,9 @@ lint.unfixable = []
 "src/spitzeisen/_sync/*" = [ "D", "A", "ARG", "PLR0913", "C416", "UP028", ]
 # Strategy implementations satisfy a protocol, so they accept arguments a given
 # implementation has no use for.
-"src/spitzeisen/auth.py" = ["ARG002"]
-"src/spitzeisen/pagination.py" = ["ARG002"]
-"src/spitzeisen/limits.py" = ["ARG002"]
+"src/spitzeisen/strategies/auth.py" = ["ARG002"]
+"src/spitzeisen/strategies/pagination.py" = ["ARG002"]
+"src/spitzeisen/strategies/limits.py" = ["ARG002"]
 "examples/*" = [
     "INP001",   # Require packages to have a __init__.py file
     "T201",     # Disallow print
