@@ -10,18 +10,25 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from json import JSONDecodeError
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, assert_type, cast
 
 import httpx2
 import pytest
 from pydantic import ValidationError
 from pytest_httpx2 import HTTPXMock
+from structlog.testing import capture_logs
 
 from spitzeisen import (
     AuthenticationError,
     BearerHeader,
     CursorPagination,
+    DefaultRetryStrategy,
+    GiveUp,
+    HTTPError,
     MaxRetriesExceededError,
     NoLimit,
     NoPagination,
@@ -38,11 +45,11 @@ from spitzeisen import (
     TransportError,
     serialize_query_param,
 )
-from spitzeisen.pagination import JsonObject
+from spitzeisen.strategies.pagination import JsonObject
 
 if TYPE_CHECKING:
-    from spitzeisen.pagination import JsonValue
     from spitzeisen.params import QueryParams
+    from spitzeisen.strategies.pagination import JsonValue
 
 THINGS = SpitzeisenOperationSpec(path="/v1/things", pagination=PageNumber())
 ONE_THING = SpitzeisenOperationSpec(path="/v1/things/{thing_id}", pagination=NoPagination())
@@ -70,8 +77,6 @@ class Driver:
                 base_url="https://fake.test",
                 http_client=self.http_client,
                 owns_http_client=True,
-                retry_backoff_base=0,
-                retry_backoff_floor=0,
             )
             self.api = SpitzeisenApi(self.config)
         else:
@@ -80,8 +85,6 @@ class Driver:
                 base_url="https://fake.test",
                 http_client=self.http_client,
                 owns_http_client=True,
-                retry_backoff_base=0,
-                retry_backoff_floor=0,
             )
             self.api = SyncSpitzeisenApi(self.config)
 
@@ -93,6 +96,19 @@ class Driver:
     async def pages(self, spec: SpitzeisenOperationSpec, **kwargs: object) -> list[JsonObject]:
         """Collect all records for `spec`."""
         return await self.call("get_records", spec, **kwargs)  # type: ignore[return-value]
+
+
+@pytest.fixture(autouse=True)
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record retry delays on both surfaces instead of sleeping, so retries don't slow the tests down."""
+    recorded: list[float] = []
+
+    async def async_sleep(delay: float) -> None:
+        recorded.append(delay)
+
+    monkeypatch.setattr("spitzeisen._async.core.asyncio", SimpleNamespace(sleep=async_sleep))
+    monkeypatch.setattr("spitzeisen._sync.core.time", SimpleNamespace(sleep=recorded.append))
+    return recorded
 
 
 @pytest.fixture(params=["async", "sync"])
@@ -344,7 +360,7 @@ async def test_bare_list_envelope(driver: Driver) -> None:
 
 async def test_persistent_429_raises_max_retries(driver: Driver) -> None:
     """Exhausted 429 retries surface as MaxRetriesExceededError."""
-    driver.config.max_retries = 1
+    driver.config.retry = DefaultRetryStrategy(1)
     for _ in range(2):
         driver.mock.add_response(url=THINGS_URL, method="GET", status_code=TOO_MANY_REQUESTS, json={"error": "nope"})
 
@@ -354,9 +370,145 @@ async def test_persistent_429_raises_max_retries(driver: Driver) -> None:
     assert excinfo.value.retries == 1
 
 
+@pytest.mark.parametrize(
+    ("headers", "delay", "source"),
+    [
+        ({"Retry-After": "1"}, 1.0, "server"),
+        ({"Retry-After": "-5"}, 0.0, "server"),
+        ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0.0, "server"),
+        ({"Retry-After": "soon"}, 7.0, "backoff"),
+        ({"Retry-After": "nan"}, 7.0, "backoff"),
+        ({}, 7.0, "backoff"),
+    ],
+    ids=["seconds", "negative", "past-date", "unparseable", "not-finite", "absent"],
+)
+@pytest.mark.parametrize("status", [TOO_MANY_REQUESTS, 503])
+async def test_retry_after_replaces_the_backoff(
+    driver: Driver, sleeps: list[float], status: int, headers: dict[str, str], delay: float, source: str
+) -> None:
+    """A parseable Retry-After sets the wait, otherwise the exponential backoff applies."""
+    driver.config.retry = DefaultRetryStrategy(backoff_floor=7)
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=status, headers=headers)
+    driver.mock.add_response(url=THINGS_URL, method="GET", json={})
+
+    with capture_logs() as logs:
+        assert await driver.call("get_json", THINGS) == {}
+
+    assert sleeps == [delay]
+    assert [(log["delay"], log["delay_source"]) for log in logs if log["event"] == "request_retrying"] == [
+        (delay, source)
+    ]
+
+
+async def test_retry_after_accepts_a_future_date(driver: Driver, sleeps: list[float]) -> None:
+    """An HTTP-date waits until that moment."""
+    retry_at = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=429, headers={"Retry-After": retry_at})
+    driver.mock.add_response(url=THINGS_URL, method="GET", json={})
+
+    await driver.call("get_json", THINGS)
+
+    assert 25 < sleeps[0] <= 30
+
+
+@pytest.mark.parametrize("status", [TOO_MANY_REQUESTS, 503])
+async def test_retry_after_above_the_cap_raises_without_waiting(
+    driver: Driver, sleeps: list[float], status: int
+) -> None:
+    """A wait longer than `max_server_delay` fails at once, carrying the requested delay."""
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=status, headers={"Retry-After": "900"})
+
+    with pytest.raises(MaxRetriesExceededError) as excinfo:
+        await driver.call("get_json", THINGS)
+
+    assert excinfo.value.retry_after == 900
+    assert (excinfo.value.retries, excinfo.value.status) == (0, status)
+    assert isinstance(excinfo.value.__cause__, HTTPError)
+    assert not sleeps
+    assert len(driver.mock.get_requests()) == 1
+
+
+def ratelimit_reset(response: httpx2.Response) -> float | None:
+    """Read a repeated `x-ratelimit-reset` header, where the longest wait matters."""
+    values = response.headers.get_list("x-ratelimit-reset", split_commas=True)
+    return max(float(value) for value in values) if values else None
+
+
+async def test_custom_server_delay_reader(driver: Driver, sleeps: list[float]) -> None:
+    """An SDK can read the server's delay from its own header without writing a whole strategy."""
+    driver.config.retry = DefaultRetryStrategy(server_delay=ratelimit_reset)
+    driver.mock.add_response(
+        url=THINGS_URL,
+        method="GET",
+        status_code=429,
+        headers=[("x-ratelimit-reset", "26"), ("x-ratelimit-reset", "0"), ("Retry-After", "1")],
+    )
+    driver.mock.add_response(url=THINGS_URL, method="GET", json={})
+
+    assert await driver.call("get_json", THINGS) == {}
+    assert sleeps == [26]
+
+
+@pytest.mark.parametrize("delay", [-1.0, float("nan")])
+async def test_invalid_server_delay_is_rejected(driver: Driver, sleeps: list[float], delay: float) -> None:
+    """A reader returning a negative or NaN delay fails the same way on both surfaces, before sleeping."""
+    driver.config.retry = DefaultRetryStrategy(server_delay=lambda _: delay)
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=429)
+
+    with pytest.raises(ValueError, match="Retry delay must be a number >= 0"):
+        await driver.call("get_json", THINGS)
+    assert not sleeps
+
+
+class RetryTimeouts(DefaultRetryStrategy):
+    """Retry 408 Request Timeout as well as 429, but never a server error."""
+
+    def is_retryable(self, failure: httpx2.Response | Exception) -> bool:
+        """Pick the retried statuses, keep the default for transport failures."""
+        if isinstance(failure, httpx2.Response):
+            return failure.status_code in {408, 429}
+        return super().is_retryable(failure)
+
+
+@pytest.mark.parametrize(("status", "requests"), [(408, 2), (SERVER_ERROR, 1)])
+async def test_custom_strategy_chooses_the_retried_statuses(
+    driver: Driver, sleeps: list[float], status: int, requests: int
+) -> None:
+    """A strategy can retry a status the default raises, and raise one the default retries."""
+    driver.config.retry = RetryTimeouts()
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=status)
+    driver.mock.add_response(url=THINGS_URL, method="GET", json={}, is_optional=requests == 1)
+
+    with nullcontext() if requests == 2 else pytest.raises(ServerError):
+        await driver.call("get_json", THINGS)
+
+    assert len(driver.mock.get_requests()) == requests
+    assert sleeps == [1.0] * (requests - 1)
+
+
+class FailFast:
+    """Give up before the first retry."""
+
+    def next_attempt(self, attempt: int, failure: httpx2.Response | Exception) -> GiveUp:
+        """Never wait for another attempt."""
+        return GiveUp()
+
+
+async def test_giving_up_early_raises_the_exhausted_error(driver: Driver, sleeps: list[float]) -> None:
+    """A strategy that gives up early gets the same error as running out of retries."""
+    driver.config.retry = FailFast()
+    driver.mock.add_response(url=THINGS_URL, method="GET", status_code=TOO_MANY_REQUESTS)
+
+    with pytest.raises(MaxRetriesExceededError) as excinfo:
+        await driver.call("get_json", THINGS)
+
+    assert excinfo.value.retries == 0
+    assert not sleeps
+
+
 async def test_persistent_5xx_raises_server_error(driver: Driver) -> None:
     """Exhausted 5xx retries surface as ServerError carrying the server message."""
-    driver.config.max_retries = 1
+    driver.config.retry = DefaultRetryStrategy(1)
     for _ in range(2):
         driver.mock.add_response(url=THINGS_URL, method="GET", status_code=SERVER_ERROR, json={"message": "boom"})
 
@@ -369,7 +521,7 @@ async def test_persistent_5xx_raises_server_error(driver: Driver) -> None:
 
 async def test_auth_errors_are_not_retried(driver: Driver) -> None:
     """A 401 is a permanent failure; retrying it would only waste rate-limit budget."""
-    driver.config.max_retries = 3
+    driver.config.retry = DefaultRetryStrategy(3)
     driver.mock.add_response(url=THINGS_URL, method="GET", status_code=401, json={"error": "bad key"})
 
     with pytest.raises(AuthenticationError):
@@ -380,7 +532,7 @@ async def test_auth_errors_are_not_retried(driver: Driver) -> None:
 
 async def test_transport_failures_are_retried_then_raised(driver: Driver) -> None:
     """Transport faults retry, and the last one propagates."""
-    driver.config.max_retries = 1
+    driver.config.retry = DefaultRetryStrategy(1)
     for _ in range(2):
         driver.mock.add_exception(httpx2.ConnectError("connection reset"), url=THINGS_URL, method="GET")
 
@@ -431,7 +583,7 @@ async def test_not_found_policy_preserves_other_errors(
     driver: Driver, status: int, error_type: type[AuthenticationError | ServerError], method: str
 ) -> None:
     """Only 404 becomes None - everything else still raises."""
-    driver.config.max_retries = 0
+    driver.config.retry = DefaultRetryStrategy(0)
     driver.mock.add_response(url="https://fake.test/v1/things/x", method="GET", status_code=status, json={})
 
     with pytest.raises(error_type):

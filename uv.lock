@@ -590,6 +590,15 @@ wheels = [
 ]
 
 [[package]]
+name = "redis"
+version = "8.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/8a/408dd829367bb62972bd5d91bd8cc283c24c8344f80a880d4b3901ce43fd/redis-8.2.0.tar.gz", hash = "sha256:58b1493d83ba8f0e3ffe6bd781194ca5c01c91267ae03d29c1087b0b3c7d79c9", size = 5809579, upload-time = "2026-11-23T08:31:56.692Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/8f/98458650cca985032598a59caca0641e7889cf4d536dc12dc032bef7df47/redis-8.2.0-py3-none-any.whl", hash = "sha256:4ff649f10fae5e7e97798fb2a84e84a0a66e98310d75cad2b5a572ce0f9f15a7", size = 732892, upload-time = "2026-11-23T08:31:55.011Z" },
+]
+
+[[package]]
 name = "ruff"
 version = "0.17.5"
 source = { registry = "https://pypi.org/simple" }
@@ -635,6 +644,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+redis = [
+    { name = "steindamm", extra = ["redis"] },
+]
 testing = [
     { name = "httpx2-pytest" },
     { name = "pytest-asyncio" },
@@ -661,9 +673,10 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.11.7" },
     { name = "pytest-asyncio", marker = "extra == 'testing'", specifier = ">=1.0.0" },
     { name = "steindamm", specifier = ">=0.11.1" },
+    { name = "steindamm", extras = ["redis"], marker = "extra == 'redis'" },
     { name = "structlog", specifier = ">=25.1.0" },
 ]
-provides-extras = ["testing"]
+provides-extras = ["redis", "testing"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -689,6 +702,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/35/d9/9d8eb606e40205fa7dcca07779151c0b161ef3c82b2d85b8e42988ba3d2b/steindamm-0.11.1.tar.gz", hash = "sha256:ec7b62107d275f65b6064c25d227773f66105b947044b5ee593f10f4f5a6413e", size = 18661, upload-time = "2026-07-01T22:40:22.543Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fd/e7/4787043f3b8a0899b151b995f20557e23ce1a95697c38a3ce2680864c867/steindamm-0.11.1-py3-none-any.whl", hash = "sha256:603aee8eac850dbc8f769910ece6e6bbc6a9d42df2f482ee399339a774316a99", size = 26060, upload-time = "2026-07-01T22:40:21.334Z" },
+]
+
+[package.optional-dependencies]
+redis = [
+    { name = "redis" },
 ]
 
 [[package]]

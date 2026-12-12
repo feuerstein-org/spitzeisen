@@ -23,13 +23,11 @@ class WeatherApiConfig(SyncSpitzeisenConfig):
             which sends requests without rate limiting. The `single_bucket` and
             `sync_single_bucket` factories provide async and blocking limiters respectively.
             Using the `steindamm` library is recommended.
-        max_retries: Maximum additional attempts after HTTP 429, HTTP 5xx, timeouts, or
-            network errors. Defaults to 3, set to 0 to disable retries.
         request_timeout: HTTP timeout in seconds, applied to each request, including when
             using a supplied HTTP client. Defaults to 30, must be greater than zero.
-        retry_backoff_base: Base delay in seconds for exponential retry backoff. Defaults
-            to 1. Set this and `retry_backoff_floor` to 0 to retry without a delay.
-        retry_backoff_floor: Minimum retry delay in seconds. Defaults to 1.
+        retry: Retry strategy for HTTP 429, HTTP 5xx, timeouts, and network errors. Defaults
+            to `DefaultRetryStrategy()`, which retries 3 times. Pass
+            `DefaultRetryStrategy(max_retries=0)` to disable retries.
         on_validation_error: Default policy for response validation. "skip" (default)
             logs an invalid current weather or forecast model and returns None. "raise" raises
             `pydantic.ValidationError`. Both typed methods can override this policy per call.
@@ -43,7 +41,7 @@ class WeatherApiConfig(SyncSpitzeisenConfig):
 
     Raises:
         pydantic.ValidationError: If a configuration field has an invalid value, such as
-            an empty API key, a negative retry count, or a non-positive request timeout.
+            an empty API key or a non-positive request timeout.
 
     """
 

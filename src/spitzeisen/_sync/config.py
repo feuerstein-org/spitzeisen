@@ -13,8 +13,9 @@ from typing import Literal
 from httpx2 import Client
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-from spitzeisen.auth import AuthStrategy, NoAuth
-from spitzeisen.limits import NoLimit, SyncLimiter
+from spitzeisen.strategies.auth import AuthStrategy, NoAuth
+from spitzeisen.strategies.limits import NoLimit, SyncLimiter
+from spitzeisen.strategies.retry import DefaultRetryStrategy, RetryStrategy
 
 ValidationMode = Literal["raise", "skip"]
 
@@ -26,11 +27,9 @@ class SpitzeisenConfig(BaseModel):
     Args:
         base_url: Root the operation paths are resolved against.
         auth: How credentials are applied to each request. Defaults to none.
-        max_retries: Retries for retryable statuses and transport failures, with exponential
-            backoff. 0 disables retrying.
         request_timeout: Per-request timeout in seconds, applied to owned and caller-supplied HTTP clients.
-        retry_backoff_base: Multiplier for the exponential backoff. Set to 0 to retry immediately.
-        retry_backoff_floor: Lower bound time between retries in seconds.
+        retry: Which failed requests are retried, how long to wait, and when to give up.
+            Defaults to `DefaultRetryStrategy()`, see `spitzeisen.strategies.retry`.
         on_validation_error: Default policy for `validate_record` and `validate_records`.
             "raise" propagates `pydantic.ValidationError`; "skip" logs failures and returns
             None for one invalid record or drops invalid records from a list.
@@ -48,14 +47,12 @@ class SpitzeisenConfig(BaseModel):
 
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     base_url: str = Field(min_length=1)
     auth: AuthStrategy = Field(default_factory=NoAuth)
-    max_retries: int = Field(default=3, ge=0)
     request_timeout: float = Field(default=30.0, gt=0)
-    retry_backoff_base: float = Field(default=1.0, ge=0)
-    retry_backoff_floor: float = Field(default=1.0, ge=0)
+    retry: RetryStrategy = Field(default_factory=DefaultRetryStrategy)
     on_validation_error: ValidationMode = "skip"
     validate_inputs: bool = True
     allow_unknown_enums: bool = True
@@ -98,7 +95,3 @@ class SpitzeisenConfig(BaseModel):
             self.http_client = None
             self.owns_http_client = False
             return client
-
-    def backoff(self, attempt: int) -> float:
-        """Return the exponential retry delay in seconds, subject to the configured floor."""
-        return max(self.retry_backoff_floor, self.retry_backoff_base * float(2**attempt))

@@ -17,7 +17,7 @@ from spitzeisen import (
 )
 
 if TYPE_CHECKING:
-    from spitzeisen.pagination import JsonObject
+    from spitzeisen.strategies.pagination import JsonObject
 
 
 class ExampleModel(SpitzeisenModel):

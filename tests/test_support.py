@@ -18,7 +18,7 @@ from spitzeisen import (
 )
 
 if TYPE_CHECKING:
-    from spitzeisen.pagination import JsonValue
+    from spitzeisen.strategies.pagination import JsonValue
 
 
 def test_extract_records_treats_a_null_member_as_empty() -> None:

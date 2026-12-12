@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from pytest_httpx2 import HTTPXMock
 from weather_sdk import SyncWeatherApi, WeatherApi
 
-from spitzeisen import JsonObject
+from spitzeisen import DefaultRetryStrategy, JsonObject
 
 # NOTE: Here we test sync and async classes separately, of course you can have each test run against both
 # classes at the same time to avoid duplication.
@@ -67,11 +67,9 @@ async def test_response_validation_can_raise_or_skip(
 async def test_retry_with_queued_responses(
     weather: WeatherApi, httpx2_mock: HTTPXMock, forecast_response: JsonObject
 ) -> None:
-    """Queue a failure then a success, enabling one retry without a backoff delay."""
-    weather.config.max_retries = 1
-    weather.config.retry_backoff_base = 0
-    weather.config.retry_backoff_floor = 0
-    httpx2_mock.add_response(status_code=503)
+    """Queue a 503 that asks to retry at once, then a success, enabling one retry."""
+    weather.config.retry = DefaultRetryStrategy(max_retries=1)
+    httpx2_mock.add_response(status_code=503, headers={"Retry-After": "0"})
     httpx2_mock.add_response(json=forecast_response)
 
     forecast = await weather.forecast_api.get_forecast("Berlin")

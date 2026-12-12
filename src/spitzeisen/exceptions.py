@@ -72,16 +72,19 @@ class TransportError(SpitzeisenError):
 
 class MaxRetriesExceededError(SpitzeisenError):
     """
-    Raised when a request keeps returning a retryable status past `max_retries`.
+    Raised when the retry strategy gives up on a 429, or on a server delay longer than it allows.
 
+    `retry_after` holds the delay the server asked for when that was the reason, otherwise None.
     The originating `HTTPError` is preserved on `__cause__`.
     """
 
-    def __init__(self, retries: int, status: int = HTTP_TOO_MANY_REQUESTS) -> None:
-        """Record the retry count and HTTP status that led to the failure."""
+    def __init__(self, retries: int, status: int = HTTP_TOO_MANY_REQUESTS, retry_after: float | None = None) -> None:
+        """Record the retry count, HTTP status, and requested delay that led to the failure."""
         self.retries = retries
         self.status = status
-        super().__init__(f"Maximum retries ({retries}) exceeded after repeated {status} responses")
+        self.retry_after = retry_after
+        wait = "" if retry_after is None else f", the server asked to wait {retry_after:g}s"
+        super().__init__(f"Retry strategy gave up on a {status} response after {retries} retries{wait}")
 
 
 def http_error_from_status(

@@ -7,7 +7,7 @@ The core reads this descriptor without knowing the vendor's domain or response t
 
 from dataclasses import dataclass, field
 
-from spitzeisen.pagination import NoPagination, PaginationStrategy
+from spitzeisen.strategies.pagination import NoPagination, PaginationStrategy
 
 
 @dataclass(frozen=True, slots=True)
