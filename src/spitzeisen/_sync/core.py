@@ -310,7 +310,7 @@ class SpitzeisenApi:
         Stops after `max_results` records (None means every record). Each page costs one
         limiter acquisition. HTTP 404 always raises, including after records were yielded.
         """
-        for records in self._iter_record_pages(
+        for records in self.iter_record_pages(
             operation_spec,
             params=params,
             max_results=max_results,
@@ -320,7 +320,7 @@ class SpitzeisenApi:
             for record in records:
                 yield record
 
-    def _iter_record_pages(
+    def iter_record_pages(
         self,
         operation_spec: SpitzeisenOperationSpec,
         *,
@@ -329,7 +329,18 @@ class SpitzeisenApi:
         headers: Mapping[str, str] | None = None,
         **path_params: str,
     ) -> Iterator[list[JsonObject]]:
-        """Yield each successful page's records, including empty pages, capped at `max_results`."""
+        """
+        Yield the records of each page as one list, following the operation's pagination strategy.
+
+        Use it to process a large collection one page at a time, for example to validate or store
+        each page before the next one is requested. Each list holds exactly the records of one
+        response.
+
+        Empty pages are skipped (yields nothing). Stops after `max_results` records (or all records if
+        `max_results` is None). Each page costs one limiter acquisition. HTTP 404 always raises.
+        """
+        # TODO: Currently we always raise on a 404 - this might be an issue in the future if an API
+        # indicates the end of pagination by returning a 404.
         if max_results is not None and max_results < 1:
             msg = f"max_results must be >= 1, got {max_results}"
             raise ValueError(msg)
@@ -341,7 +352,8 @@ class SpitzeisenApi:
             page = self.get_json(operation_spec, not_found_ok=False, params=current, headers=headers, **path_params)
             records = operation_spec.pagination.records(page)
             batch = records if max_results is None else records[: max_results - yielded]
-            yield batch
+            if batch:
+                yield batch
             yielded += len(batch)
             if max_results is not None and yielded >= max_results:
                 return
@@ -388,25 +400,22 @@ class SpitzeisenApi:
         """
         Collect records across pages into a list of raw dicts, capped at `max_results`.
 
-        HTTP 404 raises unless `not_found_ok=True` and the first requested page is missing,
-        in which case None is returned. A 404 on a later page always raises, even if earlier
-        pages were empty. A successful empty collection returns an empty list. Other HTTP,
-        JSON decoding, and response-shape errors raise.
+        HTTP 404 raises unless `not_found_ok=True` and it arrives before any records, in which
+        case None is returned. A 404 after records arrived always raises. A successful empty
+        collection returns an empty list. Other HTTP, JSON decoding, and response-shape errors raise.
         """
         collected: list[JsonObject] = []
-        received_page = False
         try:
-            for records in self._iter_record_pages(
+            for records in self.iter_record_pages(
                 operation_spec,
                 params=params,
                 max_results=max_results,
                 headers=headers,
                 **path_params,
             ):
-                received_page = True
                 collected.extend(records)
         except NotFoundError:
-            if not_found_ok and not received_page:
+            if not_found_ok and not collected:
                 return None
             raise
         return collected

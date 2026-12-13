@@ -76,7 +76,7 @@ Helpers that return raw data, such as `get_records` and `get_object`, do no mode
 
 ### When validation runs
 
-`get_records` collects every page before you validate the result. With `raise`, a bad record on the first page fails only after the last page is fetched. To fail sooner, validate each record from `iter_records`, as the [inventory example](../examples/inventory_sdk.py) does.
+`get_records` collects every page before you validate the result. With `raise`, a bad record on the first page fails only after the last page is fetched. To fail sooner, validate each page from `iter_record_pages` with `validate_records`, or each record from `iter_records` as the [inventory example](../examples/inventory_sdk.py) does.
 
 `max_results` counts records before validation, so `skip` can return fewer records than `max_results` even when more exist.
 

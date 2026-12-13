@@ -321,6 +321,27 @@ async def test_iter_records_yields_lazily_and_raises_on_later_404(driver: Driver
     assert len(driver.mock.get_requests()) == 2
 
 
+async def test_iter_record_pages_yields_each_response_as_one_list_lazily(driver: Driver) -> None:
+    """Pages keep the API's own boundaries, skip the final empty page, and arrive before the next request."""
+    pages: list[list[JsonObject]] = [[{"id": "a"}, {"id": "b"}, {"id": "c"}], [{"id": "d"}], [{"id": "e"}], []]
+    for number, page in enumerate(pages, start=1):
+        driver.mock.add_response(url=THINGS_URL, match_params={"page": str(number)}, method="GET", json=page)
+
+    iterator = driver.api.iter_record_pages(THINGS)
+
+    async def take_page() -> list[JsonObject] | None:
+        """Advance the iterator on either API surface, returning None once it is exhausted."""
+        if isinstance(iterator, AsyncIterator):
+            return await anext(iterator, None)
+        return next(iterator, None)
+
+    assert await take_page() == pages[0]
+    assert len(driver.mock.get_requests()) == 1
+    assert [await take_page() for _ in pages[1:-1]] == pages[1:-1]
+    assert await take_page() is None
+    assert len(driver.mock.get_requests()) == len(pages)
+
+
 async def test_a_step_below_one_is_rejected() -> None:
     """A step of zero would re-request the same page forever against a rate-limited API."""
     with pytest.raises(ValueError, match="step must be >= 1, got 0"):
